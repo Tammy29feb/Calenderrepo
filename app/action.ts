@@ -1,0 +1,479 @@
+"use server";
+
+import prisma from "./lib/db";
+import { requireUser } from "./lib/hooks";
+import { parseWithZod } from "@conform-to/zod";
+import {
+  eventTypeSchema,
+  EventTypeServerSchema,
+  onboardingSchema,
+  onboardingSchemaVaildation,
+  settingSchema,
+} from "./lib/zodSchema";
+import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
+import { nylas } from "./lib/nylas";
+import { stripe } from "./lib/stripe";
+export async function OnboardingAction(prevState: any, formData: FormData) {
+  const session = await requireUser();
+
+  const submission = await parseWithZod(formData, {
+    schema: onboardingSchemaVaildation({
+      async isUsernameUnique() {
+        const existingUsername = await prisma.user.findUnique({
+          where: {
+            userName: formData.get("userName") as string,
+          },
+        });
+
+        return !existingUsername;
+      },
+    }),
+    async: true,
+  });
+
+  if (submission.status !== "success") {
+    return submission.reply();
+  }
+
+  const data = await prisma.user.update({
+    where: {
+      id: session.user?.id,
+    },
+    data: {
+      userName: submission.value.userName,
+      name: submission.value.fullName,
+      availability: {
+        createMany: {
+          data: [
+            {
+              day: "Monday",
+              fromTime: "08:00",
+              tillTime: "18:00",
+            },
+            {
+              day: "Tuesday",
+              fromTime: "08:00",
+              tillTime: "18:00",
+            },
+            {
+              day: "Wednesday",
+              fromTime: "08:00",
+              tillTime: "18:00",
+            },
+            {
+              day: "Thursday",
+              fromTime: "08:00",
+              tillTime: "18:00",
+            },
+            {
+              day: "Friday",
+              fromTime: "08:00",
+              tillTime: "18:00",
+            },
+            {
+              day: "Saturday",
+              fromTime: "08:00",
+              tillTime: "18:00",
+            },
+            {
+              day: "Sunday",
+              fromTime: "08:00",
+              tillTime: "18:00",
+            },
+          ],
+        },
+      },
+    },
+  });
+  return redirect("/onboarding/grantId");
+}
+
+export async function SettingAction(prevState: any, formData: FormData) {
+  const session = await requireUser();
+  const submission = parseWithZod(formData, {
+    schema: settingSchema,
+  });
+
+  if (submission.status !== "success") {
+    return submission.reply();
+  }
+
+  const user = await prisma.user.update({
+    where: {
+      id: session.user?.id,
+    },
+    data: {
+      name: submission.value.fullName,
+      image: submission.value.profileImage,
+    },
+  });
+  return redirect("/dashboard");
+}
+
+export async function updateAvalabilityAction(formData: FormData) {
+  const session = await requireUser();
+  const rawData = Object.fromEntries(formData.entries());
+
+  const availabilityData = Object.keys(rawData)
+    .filter((key) => key.startsWith("id-"))
+    .map((key) => {
+      const id = key.replace("id-", "");
+
+      return {
+        id,
+        isActive: rawData[`isActive-${id}`] === "on",
+        fromTime: rawData[`fromTime-${id}`] as string,
+        tillTime: rawData[`tillTime-${id}`] as string,
+      };
+    });
+
+  try {
+    await prisma.$transaction(
+      availabilityData.map((item) =>
+        prisma.avalability.update({
+          where: {
+            id: item.id,
+          },
+          data: {
+            isActive: item.isActive,
+            fromTime: item.fromTime,
+            tillTime: item.tillTime,
+          },
+        })
+      )
+    );
+    revalidatePath("/dashboard/availiblity");
+  } catch (error) {
+    console.log(error);
+  }
+}
+
+export async function CreateEvenetTypeAction(prevState:any,formData: FormData) {
+  const session = await requireUser();
+  const submission = parseWithZod(formData, {
+    schema: eventTypeSchema,
+  });
+  if (submission.status !== "success") {
+    return submission.reply();
+  }
+
+  await prisma.eventType.create({
+    data:{
+      title:submission.value.title,
+      duration:submission.value.duration,
+      url:submission.value.url,
+      description:submission.value.description,
+      videoCallSoftware:submission.value.videoCallSoftware,
+      userId:session.user?.id
+    }
+  })
+
+  return redirect("/dashboard")
+}
+
+
+
+export async function EditEventTypeAction(prevState: any, formData: FormData) {
+  const session = await requireUser();
+
+  const submission = await parseWithZod(formData, {
+    schema: EventTypeServerSchema({
+      async isUrlUnique() {
+        const data = await prisma.eventType.findFirst({
+          where: {
+            userId: session.user?.id,
+            url: formData.get("url") as string,
+          },
+        });
+        return !data;
+      },
+    }),
+
+    async: true,
+  });
+
+  if (submission.status !== "success") {
+    return submission.reply();
+  }
+
+  const data = await prisma.eventType.update({
+    where: {
+      id: formData.get("id") as string,
+      userId: session.user?.id as string,
+    },
+    data: {
+      title: submission.value.title,
+      duration: submission.value.duration,
+      url: submission.value.url,
+      description: submission.value.description,
+      videoCallSoftware: submission.value.videoCallSoftware,
+    },
+  });
+
+  return redirect("/dashboard");
+}
+
+export async function DeleteEventTypeAction(formData: FormData) {
+  const session = await requireUser();
+
+  const data = await prisma.eventType.delete({
+    where: {
+      id: formData.get("id") as string,
+      userId: session.user?.id as string,
+    },
+  });
+
+  return redirect("/dashboard");
+}
+
+export async function updateEventTypeStatusAction(
+  prevState: any,
+  {
+    eventTypeId,
+    isChecked,
+  }: {
+    eventTypeId: string;
+    isChecked: boolean;
+  }
+) {
+  try {
+    const session = await requireUser();
+
+    const data = await prisma.eventType.update({
+      where: {
+        id: eventTypeId,
+        userId: session.user?.id as string,
+      },
+      data: {
+        active: isChecked,
+      },
+    });
+
+    revalidatePath(`/dashboard`);
+    return {
+      status: "success",
+      message: "EventType Status updated successfully",
+    };
+  } catch (error) {
+    return {
+      status: "error",
+      message: "Something went wrong",
+    };
+  }
+}
+
+export async function updateAvailabilityAction(formData: FormData) {
+  const session = await requireUser();
+
+  const rawData = Object.fromEntries(formData.entries());
+  const availabilityData = Object.keys(rawData)
+    .filter((key) => key.startsWith("id-"))
+    .map((key) => {
+      const id = key.replace("id-", "");
+      return {
+        id,
+        isActive: rawData[`isActive-${id}`] === "on",
+        fromTime: rawData[`fromTime-${id}`] as string,
+        tillTime: rawData[`tillTime-${id}`] as string,
+      };
+    });
+
+  try {
+    await prisma.$transaction(
+      availabilityData.map((item) =>
+        prisma.avalability.update({
+          where: { id: item.id },
+          data: {
+            isActive: item.isActive,
+            fromTime: item.fromTime,
+            tillTime: item.tillTime,
+          },
+        })
+      )
+    );
+
+    revalidatePath("/dashboard/availability");
+    return { status: "success", message: "Availability updated successfully" };
+  } catch (error) {
+    console.error("Error updating availability:", error);
+    return { status: "error", message: "Failed to update availability" };
+  }
+}
+
+export async function createMeetingAction(formData: FormData) {
+  const getUserData = await prisma.user.findUnique({
+    where: {
+      userName: formData.get("username") as string,
+    },
+    select: {
+      grantEmail: true,
+      grantId: true,
+    },
+  });
+
+  if (!getUserData) {
+    throw new Error("User not found");
+  }
+
+  const eventTypeData = await prisma.eventType.findUnique({
+    where: {
+      id: formData.get("eventTypeId") as string,
+    },
+    select: {
+      title: true,
+      description: true,
+    },
+  });
+
+  const formTime = formData.get("fromTime") as string;
+  const meetingLength = Number(formData.get("meetingLength"));
+  const eventDate = formData.get("eventDate") as string;
+
+  const startDateTime = new Date(`${eventDate}T${formTime}:00`);
+
+  // Calculate the end time by adding the meeting length (in minutes) to the start time
+  const endDateTime = new Date(startDateTime.getTime() + meetingLength * 60000);
+
+  await nylas.events.create({
+    identifier: getUserData?.grantId as string,
+    requestBody: {
+      title: eventTypeData?.title,
+      description: eventTypeData?.description,
+      when: {
+        startTime: Math.floor(startDateTime.getTime() / 1000),
+        endTime: Math.floor(endDateTime.getTime() / 1000),
+      },
+      conferencing: {
+        autocreate: {},
+        provider: "Google Meet",
+      },
+      participants: [
+        {
+          name: formData.get("name") as string,
+          email: formData.get("email") as string,
+          status: "yes",
+        },
+      ],
+    },
+    queryParams: {
+      calendarId: getUserData?.grantEmail as string,
+      notifyParticipants: true,
+    },
+  });
+
+  return redirect(`/success`);
+}
+
+export async function cancelMeetingAction(formData: FormData) {
+  const session = await requireUser();
+
+  const userData = await prisma.user.findUnique({
+    where: {
+      id: session.user?.id as string,
+    },
+    select: {
+      grantEmail: true,
+      grantId: true,
+    },
+  });
+
+  if (!userData) {
+    throw new Error("User not found");
+  }
+
+  const data = await nylas.events.destroy({
+    eventId: formData.get("eventId") as string,
+    identifier: userData?.grantId as string,
+    queryParams: {
+      calendarId: userData?.grantEmail as string,
+    },
+  });
+
+  revalidatePath("/dashboard/meetings");
+}
+
+
+export async function changeTheme(formData: FormData) {
+  const theme = formData.get("theme") as string;
+  const session = await requireUser();
+  
+  if (session.user?.id) {
+    await prisma.user.update({
+      where: {
+        id: session.user.id,
+      },
+      data: {
+        colorScheme: theme,
+      },
+    });
+  }
+  revalidatePath("/");
+}
+
+
+export async function CreateSubscription() {
+  const user = await requireUser();
+
+  if (!user?.user?.id) {
+    throw new Error("User not authenticated");
+  }
+
+  let existingUser = await prisma.user.findUnique({
+    where: {
+      id: user.user.id,
+    },
+    select: {
+      customerId: true,
+      email: true,
+      name: true,
+    },
+  });
+
+  if (!existingUser) {
+    throw new Error("User not found in database");
+  }
+
+  // If no Stripe customer exists, create one
+  if (!existingUser.customerId) {
+    const stripeCustomer = await stripe.customers.create({
+      email: existingUser.email ?? undefined,
+      name: existingUser.name ?? undefined,
+    });
+
+    // Save the Stripe customer ID in the database
+    await prisma.user.update({
+      where: {
+        id: user.user.id,
+      },
+      data: {
+        customerId: stripeCustomer.id,
+      },
+    });
+
+    // Update local reference
+    existingUser.customerId = stripeCustomer.id;
+  }
+
+  // Create Stripe Checkout session
+  const session = await stripe.checkout.sessions.create({
+    customer: existingUser.customerId as string,
+    mode: "subscription",
+    billing_address_collection: "auto",
+    payment_method_types: ["card"],
+    customer_update: {
+      address: "auto",
+      name: "auto",
+    },
+    success_url: `http://localhost:3000/dashboard/payment/success`,
+    cancel_url: `http://localhost:3000/dashboard/payment/cancel`,
+    line_items: [
+      {
+        price: process.env.STRIPE_PRICE_ID!,
+        quantity: 1,
+      },
+    ],
+  });
+
+  return redirect(session.url as string);
+}
